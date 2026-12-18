@@ -42,20 +42,26 @@ final class ArrowButton: NSView {
             widthAnchor.constraint(equalToConstant: Self.size),
             heightAnchor.constraint(equalToConstant: Self.size),
         ])
+        // One button for VoiceOver, which it can press, rather than a picture of a chevron.
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(next ? "Next photo" : "Previous photo")
+        icon.setAccessibilityElement(false)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    /// The whole button takes the click, not the glass or the chevron in it.
-    override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
+    /// The whole button takes the click, not the glass or the chevron in it; but not while it's hidden,
+    /// when clicks go through to the photo under it.
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
     override func mouseDown(with event: NSEvent) {}
 
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
+
+    override func accessibilityChildren() -> [Any]? { [] }  // the chevron is part of the button
 
     override func accessibilityPerformPress() -> Bool {
         onClick?()

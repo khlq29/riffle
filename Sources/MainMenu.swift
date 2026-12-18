@@ -16,14 +16,27 @@ enum MainMenu {
         ])
         add("File", to: bar, [
             item("Open…", #selector(AppDelegate.openDocument(_:)), "o"),
+            .separator(),
             item("Show in Finder", #selector(ViewerWindowController.showInFinder(_:)), "r"),
+            item("Share…", #selector(ViewerWindowController.sharePhoto(_:))),
+            item("Set Desktop Picture", #selector(ViewerWindowController.setDesktopPicture(_:))),
+            .separator(),
+            item("Move to Trash", #selector(ViewerWindowController.moveToTrash(_:)), "\u{8}"),  // ⌘⌫
             .separator(),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
         ])
+        add("Edit", to: bar, [
+            item("Undo", Selector(("undo:")), "z"),
+            item("Redo", Selector(("redo:")), "z", [.command, .shift]),
+            .separator(),
+            item("Copy", #selector(ViewerWindowController.copyPhoto(_:)), "c"),
+        ])
         add("View", to: bar, [
             item("Show Thumbnails", #selector(ViewerWindowController.toggleThumbnails(_:)), "t", []),
+            sortBy(),
             .separator(),
             item("Zoom In", #selector(ViewerWindowController.zoomIn(_:)), "="),
+            hidden(item("Zoom In", #selector(ViewerWindowController.zoomIn(_:)), "+")),  // ⌘+ as well
             item("Zoom Out", #selector(ViewerWindowController.zoomOut(_:)), "-"),
             item("Zoom to Fit", #selector(ViewerWindowController.zoomToFit(_:)), "0"),
             .separator(),
@@ -44,6 +57,19 @@ enum MainMenu {
         return bar
     }
 
+    /// View › Sort By: Name, Date Added, Date Modified or Date Created.
+    private static func sortBy() -> NSMenuItem {
+        let menu = NSMenu(title: "Sort By")
+        for order in PhotoList.Order.allCases {
+            let entry = item(order.title, #selector(ViewerWindowController.sortPhotos(_:)))
+            entry.representedObject = order.rawValue
+            menu.addItem(entry)
+        }
+        let holder = NSMenuItem(title: "Sort By", action: nil, keyEquivalent: "")
+        holder.submenu = menu
+        return holder
+    }
+
     @discardableResult
     private static func add(_ title: String, to bar: NSMenu, _ items: [NSMenuItem]) -> NSMenu {
         let menu = NSMenu(title: title)
@@ -58,6 +84,13 @@ enum MainMenu {
                              _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.keyEquivalentModifierMask = modifiers
+        return item
+    }
+
+    /// An item that isn't shown but whose keys still work, for a second shortcut to a command.
+    private static func hidden(_ item: NSMenuItem) -> NSMenuItem {
+        item.isHidden = true
+        item.allowsKeyEquivalentWhenHidden = true
         return item
     }
 

@@ -2,13 +2,22 @@ import AppKit
 
 /// Shows one photo, fitted to the window. A swipe, scroll or wheel turn asks for the next or previous
 /// photo; a pinch or double-click zooms in, and then scrolling or dragging moves around the photo.
+/// Double-click and drag work anywhere in the window, not only on the photo.
 final class PhotoView: NSScrollView {
     var onPage: ((Int) -> Void)?  // +1 for the next photo, -1 for the one before
+    var contextMenu: (() -> NSMenu?)?  // for a right-click or Control-click
+    /// The photo is zoomed in past the pixels read from it: read it at full size, and call showDetail.
+    var onNeedsDetail: (() -> Void)?
+    /// A click that isn't a drag or a double-click: it plays or pauses a video showing.
+    var onClick: (() -> Void)?
+    private var pressedAt: NSPoint?
     private let canvas = PhotoCanvas()
     private let message = NSTextField(labelWithString: "")
     private var fitted = true
+    private var detailed = true  // the photo showing was read at full size
     private var swipe: CGFloat = 0
     private var swiped = false
+    private var lastSmoothScroll: TimeInterval = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -22,18 +31,17 @@ final class PhotoView: NSScrollView {
         allowsMagnification = true
         maxMagnification = 8
         canvas.onDoubleClick = { [weak self] point in self?.toggleZoom(at: point) }
+        canvas.onDrag = { [weak self] event in self?.pan(with: event) }
+        canvas.onDragEnd = { [weak self] in self?.endPan() }
+        canvas.onMenu = { [weak self] in self?.contextMenu?() }
 
+        // Placed by tile(), as a scroll view doesn't lay out its other subviews with constraints.
         message.textColor = .secondaryLabelColor
         message.font = .systemFont(ofSize: 15)
-        message.isHidden = true
-        message.translatesAutoresizingMaskIntoConstraints = false
+        message.alignment = .center
+        message.lineBreakMode = .byTruncatingMiddle  // a long folder name is shortened in the middle
         addSubview(message)
-        message.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
-        message.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
-        // a long folder name is shortened rather than running off the sides
-        message.lineBreakMode = .byTruncatingMiddle
-        message.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        message.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24).isActive = true
+        hideMessage()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -43,16 +51,85 @@ final class PhotoView: NSScrollView {
     /// Floating scroll bars over a zoomed photo, whatever the scroll bar setting, so they take no room.
     override var scrollerStyle: NSScroller.Style { get { .overlay } set {} }
 
+    /// Whether a photo is showing, rather than a message or a stand-in while one is read.
+    var hasPhoto: Bool { canvas.hasPhoto }
+
     func show(_ photo: ImageLoader.Photo) {
-        message.isHidden = true
+        hideMessage()
         canvas.show(photo)
+        detailed = photo.detailed
+        fit()
+    }
+
+    /// The photo showing, read again at full size for zooming in. Only the picture changes, not where it is.
+    func showDetail(_ photo: ImageLoader.Photo) {
+        guard canvas.hasPhoto, !detailed else { return }
+        detailed = true
+        let old = canvas.frame.size
+        guard old != photo.pixels, old.width > 0, old.height > 0 else { return canvas.show(photo) }
+        // The file wasn't quite the size it said (some camera RAW files): keep the same part in view.
+        let visible = documentVisibleRect
+        let ratio = photo.pixels.width / old.width
+        let middle = NSPoint(x: visible.midX * ratio, y: visible.midY * photo.pixels.height / old.height)
+        let zoom = magnification / ratio
+        canvas.show(photo)
+        minMagnification = min(fitScale, zoom)
+        magnification = zoom
+        scroll(toMiddle: middle)  // setMagnification(_:centeredAt:) keeps a point where it is, not in the middle
+        zoomChanged()
+    }
+
+    /// Scrolls so `point` on the photo is in the middle of the window, as near as the photo's edges allow.
+    private func scroll(toMiddle point: NSPoint) {
+        let clip = contentView
+        let size = clip.bounds.size
+        let wanted = NSRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height)
+        clip.scroll(to: clip.constrainBoundsRect(wanted).origin)
+        reflectScrolledClipView(clip)
+    }
+
+    /// While a photo is read: its thumbnail, blown up to where the photo will be, or else nothing, so the
+    /// last photo isn't left showing under the new one's name.
+    func showPlaceholder(_ image: NSImage?, pixels: NSSize) {
+        hideMessage()
+        canvas.clear()
+        if let image, pixels.width > 0, pixels.height > 0 {
+            canvas.showPlaceholder(image, size: pixels)
+        } else {
+            canvas.setFrameSize(.zero)
+        }
         fit()
     }
 
     func show(message text: String) {
         canvas.clear()
+        canvas.setFrameSize(.zero)  // no zoom left from the last photo: it would stop swipes moving on
+        fit()
         message.stringValue = text
         message.isHidden = false
+        message.cell?.setAccessibilityElement(true)
+        placeMessage()
+    }
+
+    /// A hidden message is still read out by VoiceOver, unless its words are taken out of what it sees.
+    private func hideMessage() {
+        message.isHidden = true
+        message.cell?.setAccessibilityElement(false)
+    }
+
+    override func tile() {
+        super.tile()
+        placeMessage()
+    }
+
+    /// The message goes in the middle, as wide as its words, and is shortened if the window is narrower.
+    private func placeMessage() {
+        guard !message.isHidden else { return }
+        let size = message.fittingSize
+        let width = min(ceil(max(size.width, message.intrinsicContentSize.width)) + 4, max(0, bounds.width - 48))
+        let height = ceil(size.height)
+        message.frame = NSRect(x: ((bounds.width - width) / 2).rounded(), y: ((bounds.height - height) / 2).rounded(),
+                               width: width, height: height)
     }
 
     /// How much to shrink the photo to fit the window. Photos smaller than the window keep their size.
@@ -69,27 +146,110 @@ final class PhotoView: NSScrollView {
         minMagnification = scale
         magnification = scale
         fitted = true
+        zoomChanged()
+    }
+
+    private func zoomChanged() {
+        window?.invalidateCursorRects(for: self)
+        askForDetail()
+    }
+
+    /// The cursor is an open hand while the photo is zoomed in and can be dragged around.
+    override func resetCursorRects() {
+        if isZoomedIn { addCursorRect(contentView.frame, cursor: .openHand) }
+    }
+
+    /// Asks for the photo at full size once it's zoomed in past the pixels read from it. Asked again when
+    /// the photo showing is renamed, as what was asked for under its old name doesn't come.
+    func askForDetail() {
+        guard canvas.hasPhoto, !detailed, let read = canvas.pixelsAcross, canvas.frame.width > 0 else { return }
+        let shown = magnification * (window?.backingScaleFactor ?? 2)  // screen pixels for each photo pixel
+        if shown > read / canvas.frame.width * 1.05 { onNeedsDetail?() }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        askForDetail()  // moved to a sharper screen
     }
 
     func zoom(by factor: CGFloat) {
+        guard canvas.hasPhoto else { return }
         let visible = documentVisibleRect
         let target = min(maxMagnification, max(fitScale, magnification * factor))
         setMagnification(target, centeredAt: NSPoint(x: visible.midX, y: visible.midY))
         fitted = !isZoomedIn
+        zoomChanged()
     }
 
     private func toggleZoom(at point: NSPoint) {
+        guard canvas.hasPhoto else { return }
         if isZoomedIn {
             fit()
         } else {
             setMagnification(min(maxMagnification, max(1, fitScale * 2.5)), centeredAt: point)
             fitted = false
+            zoomChanged()
         }
     }
 
     override func magnify(with event: NSEvent) {
+        guard canvas.hasPhoto else { return }
         super.magnify(with: event)
         fitted = !isZoomedIn
+        zoomChanged()
+    }
+
+    // Clicks beside a photo that doesn't fill the window land here rather than on the photo: a
+    // double-click there zooms in on the nearest part of the photo, and a drag moves a zoomed photo.
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { return showMenu(for: event) }
+        pressedAt = event.clickCount == 1 ? event.locationInWindow : nil
+        guard event.clickCount == 2 else { return }
+        var point = canvas.convert(event.locationInWindow, from: nil)
+        point.x = min(max(point.x, 0), canvas.bounds.width)
+        point.y = min(max(point.y, 0), canvas.bounds.height)
+        toggleZoom(at: point)
+    }
+
+    override func mouseDragged(with event: NSEvent) { pan(with: event) }
+
+    override func mouseUp(with event: NSEvent) {
+        endPan()
+        guard let start = pressedAt else { return }
+        pressedAt = nil
+        let end = event.locationInWindow
+        if hypot(end.x - start.x, end.y - start.y) < 4 { onClick?() }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? { contextMenu?() }
+
+    private func showMenu(for event: NSEvent) {
+        if let menu = contextMenu?() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+    }
+
+    private var panning = false
+
+    /// Moves a zoomed photo along with a drag, with a closed hand for a cursor.
+    private func pan(with event: NSEvent) {
+        guard isZoomedIn else { return }
+        if !panning {
+            panning = true
+            NSCursor.closedHand.push()
+        }
+        let clip = contentView
+        guard clip.frame.width > 0 else { return }
+        let scale = clip.bounds.width / clip.frame.width  // photo pixels for each point on screen
+        var origin = clip.bounds.origin
+        origin.x -= event.deltaX * scale
+        origin.y += event.deltaY * scale
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
+        reflectScrolledClipView(clip)
+    }
+
+    private func endPan() {
+        guard panning else { return }
+        panning = false
+        NSCursor.pop()
     }
 
     /// A two-finger double tap on the trackpad.
@@ -97,10 +257,16 @@ final class PhotoView: NSScrollView {
         toggleZoom(at: canvas.convert(event.locationInWindow, from: nil))
     }
 
-    /// The window changed size, for example on entering full screen: fit the photo again.
+    /// The window changed size, for example on entering or leaving full screen: fit the photo again, or,
+    /// if it's zoomed in, let it zoom back out as far as the new size fits.
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        if fitted { fit() }
+        if fitted || !isZoomedIn {
+            fit()
+        } else {
+            minMagnification = fitScale
+            zoomChanged()
+        }
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -117,6 +283,11 @@ final class PhotoView: NSScrollView {
         }
         // A trackpad: one photo for each swipe. Pushing the photo left or up brings the next one.
         if event.phase == .began || event.phase == .mayBegin { swipe = 0; swiped = false }
+        if event.phase.isEmpty {
+            // A mouse that scrolls smoothly sends no start or end: a pause ends one turn of its wheel.
+            if event.timestamp - lastSmoothScroll > 0.3 { swipe = 0; swiped = false }
+            lastSmoothScroll = event.timestamp
+        }
         swipe += delta
         if !swiped, abs(swipe) > 40 {
             swiped = true
@@ -140,6 +311,9 @@ final class CenteringClipView: NSClipView {
 /// The photo itself, drawn by the graphics card, smoothed when shrunk. GIFs play in an image view.
 final class PhotoCanvas: NSView {
     var onDoubleClick: ((NSPoint) -> Void)?
+    var onDrag: ((NSEvent) -> Void)?
+    var onDragEnd: (() -> Void)?
+    var onMenu: (() -> NSMenu?)?
     private var still: CGImage?
     private let player = PassThroughImageView()
 
@@ -166,7 +340,14 @@ final class PhotoCanvas: NSView {
         layer.magnificationFilter = .linear
     }
 
+    /// Whether a photo is showing, rather than nothing or a stand-in.
+    private(set) var hasPhoto = false
+
+    /// How many pixels across the still picture showing has: fewer than the photo's when it was shrunk.
+    var pixelsAcross: CGFloat? { still.map { CGFloat($0.width) } }
+
     func show(_ photo: ImageLoader.Photo) {
+        hasPhoto = true
         setFrameSize(photo.pixels)
         if photo.animated {
             still = nil
@@ -181,27 +362,34 @@ final class PhotoCanvas: NSView {
         needsDisplay = true
     }
 
+    /// A stand-in, `image` stretched to the photo's `size`, until the photo is read.
+    func showPlaceholder(_ image: NSImage, size: NSSize) {
+        clear()
+        setFrameSize(size)
+        still = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        needsDisplay = true
+    }
+
     func clear() {
         still = nil
         player.image = nil
         player.isHidden = true
         needsDisplay = true
+        hasPhoto = false
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {  // a Control-click is a right-click
+            if let menu = onMenu?() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+            return
+        }
         if event.clickCount == 2 { onDoubleClick?(convert(event.locationInWindow, from: nil)) }
     }
 
     /// Dragging moves around a zoomed photo.
-    override func mouseDragged(with event: NSEvent) {
-        guard let clip = superview as? NSClipView, clip.frame.width > 0 else { return }
-        let scale = clip.bounds.width / clip.frame.width  // photo pixels for each point on screen
-        var origin = clip.bounds.origin
-        origin.x -= event.deltaX * scale
-        origin.y += event.deltaY * scale
-        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin)
-        (clip.superview as? NSScrollView)?.reflectScrolledClipView(clip)
-    }
+    override func mouseDragged(with event: NSEvent) { onDrag?(event) }
+    override func mouseUp(with event: NSEvent) { onDragEnd?() }
+    override func menu(for event: NSEvent) -> NSMenu? { onMenu?() }
 }
 
 /// An image view that lets clicks through to the photo under it.

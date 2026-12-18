@@ -10,6 +10,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP=build/Riffle.app
+BUNDLE_ID=io.github.khlq29.riffle
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 build() {
@@ -28,10 +29,24 @@ build() {
 install_app() {
   local dir=/Applications
   if [ ! -w "$dir" ]; then dir="$HOME/Applications"; mkdir -p "$dir"; fi
-  rm -rf "$dir/Riffle.app"
-  ditto "$APP" "$dir/Riffle.app"
-  "$LSREGISTER" -f "$dir/Riffle.app"  # so Open With offers Riffle for photos straight away
-  echo "Installed $dir/Riffle.app"
+  local target="$dir/Riffle.app"
+  if [ -e "$target" ]; then
+    local id
+    id=$(defaults read "$target/Contents/Info" CFBundleIdentifier 2>/dev/null || true)
+    [ "$id" = "$BUNDLE_ID" ] || { echo "$target isn't Riffle, so it was left alone" >&2; exit 1; }
+    rm -rf "$target"
+  fi
+  ditto "$APP" "$target"
+  "$LSREGISTER" -f "$target"  # so Open With offers Riffle for photos straight away
+  echo "Installed $target"
+  forget_build
+}
+
+# Takes the built copy away once it's installed or packed, so that Finder and Open With use only the
+# installed one: to Launch Services, the two look the same.
+forget_build() {
+  "$LSREGISTER" -u "$APP" >/dev/null 2>&1 || true
+  rm -rf "$APP"
 }
 
 disk_image() {
@@ -54,10 +69,16 @@ disk_image() {
 release() {
   rm -rf dist
   mkdir -p dist
-  ditto -c -k --keepParent "$APP" dist/Riffle.zip
+  # Without the build Mac's extended attributes, which unzip would turn into ._ files that break the signature
+  ditto -c -k --norsrc --noextattr --noqtn --noacl --keepParent "$APP" dist/Riffle.zip
+  if grep -q '\._' < <(zipinfo -1 dist/Riffle.zip); then
+    echo "dist/Riffle.zip has ._ files in it" >&2
+    exit 1
+  fi
   disk_image
   (cd dist && for file in Riffle.dmg Riffle.zip; do shasum -a 256 "$file" > "$file.sha256"; done)
   ls -l dist
+  forget_build
 }
 
 icon() {

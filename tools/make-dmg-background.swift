@@ -16,15 +16,17 @@ func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
                                             CGFloat(hex & 0xFF) / 255, alpha])!
 }
 
-// A mid-tone violet, so Finder's icon names stay readable whether it draws them black (light mode) or
-// white (dark mode).
-let colors = [rgb(0xA69EDB), rgb(0x7B71BD)] as CFArray
-c.drawLinearGradient(CGGradient(colorsSpace: space, colors: colors, locations: nil)!,
-                     start: CGPoint(x: 0, y: size.height), end: .zero, options: [])
-let glow = CGPoint(x: 320, y: 230)
-let light = [rgb(0xFFFFFF, 0.28), rgb(0xFFFFFF, 0)] as CFArray
+// A violet that lightens towards the top. Below the icons, where Finder writes their names, it stays one
+// mid-tone (#756BB7) so the names are readable whether Finder draws them black (light mode, 4.5:1) or
+// white (dark mode, 4.6:1). The glow is kept above the icons, away from their names.
+let colors = [rgb(0x756BB7), rgb(0x756BB7), rgb(0x9C93D8)] as CFArray
+let stops: [CGFloat] = [0, 168 / 400, 1]
+c.drawLinearGradient(CGGradient(colorsSpace: space, colors: colors, locations: stops)!,
+                     start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+let glow = CGPoint(x: 320, y: 300)
+let light = [rgb(0xFFFFFF, 0.22), rgb(0xFFFFFF, 0)] as CFArray
 c.drawRadialGradient(CGGradient(colorsSpace: space, colors: light, locations: nil)!, startCenter: glow,
-                     startRadius: 0, endCenter: glow, endRadius: 320, options: [])
+                     startRadius: 0, endCenter: glow, endRadius: 170, options: [])
 
 // The arrow, at the icons' height: they sit 185 points from the top, at x 170 and 470.
 let y = size.height - 185

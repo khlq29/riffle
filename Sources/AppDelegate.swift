@@ -38,8 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.image, .folder]
-        panel.message = "Choose a photo, some photos, or a folder of them"
+        // what Riffle can show, as in Info.plist: not every image, as SVG and Illustrator files are images too
+        panel.allowedContentTypes = PhotoList.readable.compactMap { UTType($0) } + [.rawImage, .folder]
+            + PhotoList.videoKinds
+        panel.message = "Choose photos and videos, or a folder of them"
         if panel.runModal() == .OK {
             open(panel.urls)
         } else if viewer == nil {
