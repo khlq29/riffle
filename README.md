@@ -12,6 +12,10 @@
 
 Double-click a photo and Riffle shows it full screen. To go through every other photo in the same folder, in name or date order, swipe with two fingers, roll the mouse wheel or press the arrow keys. Videos in the folder take their place among the photos and play when you reach them. A strip of thumbnails shows where you are. The strip and the arrows are made of Apple's Liquid Glass, and they fade away when you stop moving the mouse. Right-click a photo to copy it, share it or move it to the Trash.
 
+<p align="center">
+  <img src="docs/riffle-video.png" alt="Riffle playing a video of mountains by a lake, with a glass bar of video controls above the strip of thumbnails">
+</p>
+
 Riffle never goes online and collects nothing.
 
 ## Install
@@ -60,7 +64,7 @@ If you clicked Don't Allow, Riffle shows just the photo you opened, with a **Cho
 | Jump to a photo | Click its thumbnail |
 | Look along the thumbnails | Drag them, or scroll over them. They stay where you leave them until you go to another photo, change the order, or make the window wider or narrower; then they go back to the photo showing. |
 | Go to the first or last photo | Home or End |
-| Zoom | Double-click anywhere to zoom in, and again to zoom out. Pinching, ⌘+ and ⌘− work too, and ⌘0 fits the photo again. Videos don't zoom. |
+| Zoom | Double-click the photo, or the space beside it, to zoom in, and again to zoom out. Pinching, ⌘+ and ⌘− work too, and ⌘0 fits the photo again. Videos don't zoom. |
 | Look around a zoomed photo | Drag it, or scroll |
 | Copy, share or delete a photo | Right-click it, or its thumbnail: Open With, Copy, Share, Show in Finder, Set Desktop Picture (for photos) and Move to Trash |
 | Copy the photo | ⌘C. Paste it into a message, a document or a Finder window. A video is copied as a file, for pasting into a Finder window or a message. |
@@ -68,6 +72,7 @@ If you clicked Don't Allow, Riffle shows just the photo you opened, with a **Cho
 | Change the order | View > Sort By: Name, Date Added, Date Modified or Date Created. Dates put the newest first. |
 | Hide or show the thumbnails | T |
 | Enter or leave full screen | F or ⌃⌘F. Esc also leaves. |
+| Move or resize the window | Drag the bar along the top, which darkens when the pointer is over it. Drag it to the left or right edge of the screen, or into a corner, to snap the window there (macOS 15 or later). Double-clicking the bar does what you chose in System Settings > Desktop & Dock. When Riffle is in front, a photo that isn't zoomed in, or a video, can be dragged too. Drag an edge or corner of the window to resize it. In full screen, press F or Esc first. |
 | Show the photo in Finder | ⌘R |
 
 To open photos in a window instead of full screen, turn off **View > Open Photos in Full Screen**.

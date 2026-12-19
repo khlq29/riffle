@@ -2,7 +2,9 @@ import AppKit
 
 /// Shows one photo, fitted to the window. A swipe, scroll or wheel turn asks for the next or previous
 /// photo; a pinch or double-click zooms in, and then scrolling or dragging moves around the photo.
-/// Double-click and drag work anywhere in the window, not only on the photo.
+/// Double-click and drag work anywhere in the window, not only on the photo, except on the title bar of
+/// a window that isn't full screen, which keeps them. Dragging a photo that isn't zoomed in, or a video,
+/// moves the window.
 final class PhotoView: NSScrollView {
     var onPage: ((Int) -> Void)?  // +1 for the next photo, -1 for the one before
     var contextMenu: (() -> NSMenu?)?  // for a right-click or Control-click
@@ -11,6 +13,7 @@ final class PhotoView: NSScrollView {
     /// A click that isn't a drag or a double-click: it plays or pauses a video showing.
     var onClick: (() -> Void)?
     private var pressedAt: NSPoint?
+    private var press: NSEvent?  // the mouse going down, kept for moving the window if it's a drag
     private let canvas = PhotoCanvas()
     private let message = NSTextField(labelWithString: "")
     private var fitted = true
@@ -31,7 +34,8 @@ final class PhotoView: NSScrollView {
         allowsMagnification = true
         maxMagnification = 8
         canvas.onDoubleClick = { [weak self] point in self?.toggleZoom(at: point) }
-        canvas.onDrag = { [weak self] event in self?.pan(with: event) }
+        canvas.onPress = { [weak self] event in self?.keep(event) }
+        canvas.onDrag = { [weak self] event in self?.dragged(event) }
         canvas.onDragEnd = { [weak self] in self?.endPan() }
         canvas.onMenu = { [weak self] in self?.contextMenu?() }
 
@@ -47,6 +51,21 @@ final class PhotoView: NSScrollView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// The photo shows under the window's title bar, which is still the title bar, as in any app: dragging
+    /// there moves the window (on macOS 15 and later, dragging it to the left or right edge of the screen or
+    /// into a corner snaps it there), and a double-click there does what System Settings says (ContentView
+    /// sees to that). So outside full screen, where the window fills the screen, the photo leaves presses
+    /// of the left button there to the title bar. Everything else there is still the photo's, as it is
+    /// below: a swipe, a scroll, a pinch, a right-click or a Control-click.
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let window, !window.styleMask.contains(.fullScreen), let superview,
+           let event = NSApp.currentEvent, event.type == .leftMouseDown, !event.modifierFlags.contains(.control),
+           superview.convert(point, to: nil).y >= window.contentLayoutRect.maxY { return nil }
+        return super.hitTest(point)
+    }
 
     /// Floating scroll bars over a zoomed photo, whatever the scroll bar setting, so they take no room.
     override var scrollerStyle: NSScroller.Style { get { .overlay } set {} }
@@ -154,9 +173,14 @@ final class PhotoView: NSScrollView {
         askForDetail()
     }
 
-    /// The cursor is an open hand while the photo is zoomed in and can be dragged around.
+    /// The cursor is an open hand while the photo is zoomed in and can be dragged around: not over the title
+    /// bar, which moves the window.
     override func resetCursorRects() {
-        if isZoomedIn { addCursorRect(contentView.frame, cursor: .openHand) }
+        guard isZoomedIn else { return }
+        var area = contentView.frame
+        if let window { area = area.intersection(convert(window.contentLayoutRect, from: nil)) }
+        guard !area.isEmpty else { return }  // no room below the title bar (AppKit refuses a null rect)
+        addCursorRect(area, cursor: .openHand)
     }
 
     /// Asks for the photo at full size once it's zoomed in past the pixels read from it. Asked again when
@@ -199,10 +223,12 @@ final class PhotoView: NSScrollView {
         zoomChanged()
     }
 
-    // Clicks beside a photo that doesn't fill the window land here rather than on the photo: a
-    // double-click there zooms in on the nearest part of the photo, and a drag moves a zoomed photo.
+    // Clicks beside a photo that doesn't fill the window land here rather than on the photo, and so do
+    // clicks on a video: a double-click there zooms in on the nearest part of the photo, and a drag
+    // moves a zoomed photo, or else the window.
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) { return showMenu(for: event) }
+        keep(event)
         pressedAt = event.clickCount == 1 ? event.locationInWindow : nil
         guard event.clickCount == 2 else { return }
         var point = canvas.convert(event.locationInWindow, from: nil)
@@ -211,7 +237,7 @@ final class PhotoView: NSScrollView {
         toggleZoom(at: point)
     }
 
-    override func mouseDragged(with event: NSEvent) { pan(with: event) }
+    override func mouseDragged(with event: NSEvent) { dragged(event) }
 
     override func mouseUp(with event: NSEvent) {
         endPan()
@@ -228,6 +254,20 @@ final class PhotoView: NSScrollView {
     }
 
     private var panning = false
+
+    /// A drag moves a zoomed photo. Otherwise, once the mouse has gone far enough that it isn't a click, it
+    /// moves the window, as dragging the title bar does: macOS moves it, and macOS 15 and later snap it to
+    /// the left or right edge of the screen or into a corner. The mouse going up may then not come here. A
+    /// press that only brings the window to the front doesn't come here, so it doesn't move the window.
+    private func dragged(_ event: NSEvent) {
+        if isZoomedIn || panning { return pan(with: event) }
+        guard let press, let window, !window.styleMask.contains(.fullScreen) else { return }
+        let from = press.locationInWindow, to = event.locationInWindow
+        guard hypot(to.x - from.x, to.y - from.y) >= 4 else { return }
+        self.press = nil
+        pressedAt = nil  // not a click
+        window.performDrag(with: press)  // with the mouse going down, as AppKit asks
+    }
 
     /// Moves a zoomed photo along with a drag, with a closed hand for a cursor.
     private func pan(with event: NSEvent) {
@@ -246,7 +286,14 @@ final class PhotoView: NSScrollView {
         reflectScrolledClipView(clip)
     }
 
+    /// Keeps the mouse going down, for moving the window if it turns into a drag. Not in full screen, where
+    /// the window doesn't move: such a press could otherwise move it after it has left full screen.
+    private func keep(_ event: NSEvent) {
+        press = window?.styleMask.contains(.fullScreen) == false ? event : nil
+    }
+
     private func endPan() {
+        press = nil
         guard panning else { return }
         panning = false
         NSCursor.pop()
@@ -311,6 +358,7 @@ final class CenteringClipView: NSClipView {
 /// The photo itself, drawn by the graphics card, smoothed when shrunk. GIFs play in an image view.
 final class PhotoCanvas: NSView {
     var onDoubleClick: ((NSPoint) -> Void)?
+    var onPress: ((NSEvent) -> Void)?
     var onDrag: ((NSEvent) -> Void)?
     var onDragEnd: (() -> Void)?
     var onMenu: (() -> NSMenu?)?
@@ -383,10 +431,11 @@ final class PhotoCanvas: NSView {
             if let menu = onMenu?() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
             return
         }
+        onPress?(event)
         if event.clickCount == 2 { onDoubleClick?(convert(event.locationInWindow, from: nil)) }
     }
 
-    /// Dragging moves around a zoomed photo.
+    /// Dragging moves around a zoomed photo, or else moves the window.
     override func mouseDragged(with event: NSEvent) { onDrag?(event) }
     override func mouseUp(with event: NSEvent) { onDragEnd?() }
     override func menu(for event: NSEvent) -> NSMenu? { onMenu?() }

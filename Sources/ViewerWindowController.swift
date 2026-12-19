@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     private let photoView = PhotoView()
     private let videoView = VideoView()
+    private let titleShade = TitleBarShade()
     private let videoBar = VideoBar()
     private var video: VideoPlayback?  // the video showing, playing or not
     private var heldVideo: VideoPlayback?  // the video showing when its slider was taken hold of, till it's let go
@@ -77,9 +78,9 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     required init?(coder: NSCoder) { fatalError("not used") }
 
     private func layOut(in window: NSWindow) {
-        let root = NSView()
+        let root = ContentView()
         window.contentView = root
-        for view in [photoView, videoView, strip, back, forward, videoBar] as [NSView] {
+        for view in [photoView, videoView, titleShade, strip, back, forward, videoBar] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
@@ -104,6 +105,11 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
             videoView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             videoView.topAnchor.constraint(equalTo: root.topAnchor),
             videoView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            // over the title bar: from the top of the window down to where the title bar ends
+            titleShade.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            titleShade.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            titleShade.topAnchor.constraint(equalTo: root.topAnchor),
+            titleShade.bottomAnchor.constraint(equalTo: (window.contentLayoutGuide as? NSLayoutGuide)?.topAnchor ?? root.topAnchor),
             videoBar.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             videoBar.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -48),
             barWidth,
@@ -1023,6 +1029,15 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         }
         strip.refresh()
     }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { titleShade.clear() }
+
+    // The title bar came back, or the window changed under the pointer: dark if the pointer is on the title bar.
+    func windowDidExitFullScreen(_ notification: Notification) { titleShade.sync() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { titleShade.sync() }
+    func windowDidResize(_ notification: Notification) { titleShade.sync() }
+    func windowDidMove(_ notification: Notification) { titleShade.sync() }
+    func windowDidDeminiaturize(_ notification: Notification) { titleShade.sync() }
 
     func windowWillClose(_ notification: Notification) {
         stopVideo()
