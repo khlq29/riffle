@@ -84,7 +84,7 @@ Riffle opens the photos macOS can read:
 - TIFF
 - RAW files from most cameras
 
-and the videos macOS can play: MOV, MP4, M4V and 3GP. A video starts playing when you reach it, with its sound on unless you turned the sound off. The short video an iPhone keeps beside a Live Photo, under the same name, is left out, so you see that moment once, as a photo.
+and the videos macOS can play: MOV, MP4, M4V and 3GP. A video starts playing when you reach it, with its sound on unless you turned the sound off. The short video an iPhone keeps beside a Live Photo, under the same name, is left out, so you see that moment once, as a photo. Moving the photo to the Trash takes its video along, and ⌘Z brings both back. A file with sound but no picture plays its sound, and says so.
 
 Photos are shown the right way up. Small ones are shown at their own size, not stretched to fill the screen, and when you zoom in you see every pixel.
 

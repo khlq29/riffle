@@ -9,6 +9,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private let videoView = VideoView()
     private let videoBar = VideoBar()
     private var video: VideoPlayback?  // the video showing, playing or not
+    private var heldVideo: VideoPlayback?  // the video showing when its slider was taken hold of, till it's let go
     private var barAboveStrip: NSLayoutConstraint?
     private var barAtBottom: NSLayoutConstraint?
     private let strip = ThumbStrip()
@@ -122,8 +123,21 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         photoView.onClick = { [weak self] in self?.playOrPause() }
         videoBar.onPlayPause = { [weak self] in self?.playOrPause() }
         videoBar.onSeek = { [weak self] seconds, done in
-            self?.video?.seek(to: seconds, exactly: done)
-            self?.wake()
+            guard let self else { return }
+            if let held = self.heldVideo, held.url != self.video?.url { return }  // held for another file, gone since
+            self.video?.seek(to: seconds, exactly: done)
+            self.wake()
+        }
+        videoBar.onHold = { [weak self] held in
+            guard let self else { return }
+            if held {
+                self.heldVideo = self.video
+                self.video?.hold()
+            } else {
+                // the video held, or the same file shown again; else the bar shows the one showing now
+                if self.heldVideo?.url == self.video?.url { self.video?.letGo() } else { self.video?.showTime() }
+                self.heldVideo = nil
+            }
         }
         videoBar.onMute = { [weak self] in self?.toggleSound() }
         back.onClick = { [weak self] in self?.go(by: -1) }
@@ -181,7 +195,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
                 }
                 for photo in found where seen.insert(photo.standardizedFileURL.path).inserted { list.append(photo) }
             }
-            if urls.count > 1 { list = PhotoList.sorted(list, by: order) }
+            if urls.count > 1 { list = PhotoList.sorted(PhotoList.leavingOutLiveClips(list), by: order) }
         }
         // Undo puts photos back among the ones they were taken from, so it's for one folder only.
         let folder = (source ?? unreadableFolder).map(PhotoList.resolved)
@@ -297,12 +311,29 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         photoView.showPlaceholder(nil, pixels: .zero)  // nothing of the last photo is left under it
         let playback = VideoPlayback(url, bar: videoBar, muted: defaults.bool(forKey: "muteVideos"))
         playback.onReady = { [weak self] size, seconds in
-            guard let self, self.showCount == request, self.isShowing(url) else { return }
+            guard let self, self.showCount == request, self.isShowing(url), let video = self.video else { return }
             self.shownVersion = version
-            var details = size.width > 0 && size.height > 0 ? ["\(Int(size.width)) × \(Int(size.height))"] : []
-            if seconds.isFinite, seconds > 0 { details.append(VideoBar.clock(seconds)) }
-            self.shownSize = details.isEmpty ? nil : details.joined(separator: "   ·   ")
-            self.strip.setCaption(self.caption(url))
+            self.describeVideo(url, size: size, seconds: seconds)
+            guard size.width <= 0 || size.height <= 0 else { return }
+            // Nothing to see. Sound plays, with a message saying why there's no picture; with no sound, or
+            // no length, there's nothing to play.
+            guard video.hasSound, seconds.isFinite, seconds > 0 else {
+                self.stopVideo()
+                self.describeVideo(url, size: .zero, seconds: 0)  // no length for what can't be played
+                self.photoView.show(message: "This video can't be played.")
+                return self.updateControls()
+            }
+            self.videoView.isHidden = true
+            self.photoView.show(message: video.hasPictureTrack ? "This video's picture can't be shown."
+                                                               : "This video has no picture, only sound.")
+        }
+        playback.onPicture = { [weak self] size in
+            // its picture's size came after it was ready to play: it shows after all
+            guard let self, self.showCount == request, self.isShowing(url), self.video != nil,
+                  self.videoView.isHidden else { return }
+            self.photoView.showPlaceholder(nil, pixels: .zero)
+            self.videoView.isHidden = false
+            self.describeVideo(url, size: size, seconds: self.video?.player.currentItem?.duration.seconds ?? 0)
         }
         playback.onFailed = { [weak self] in
             guard let self, self.showCount == request, self.isShowing(url) else { return }
@@ -310,12 +341,22 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
             self.shownVersion = version
             self.photoView.show(message: "This video can't be played.")
             self.updateControls()
+            // not there any more: perhaps its folder, or a folder it's in, was renamed
+            if version == nil, self.watchedFolder != nil { self.relistSoon() }
         }
         video = playback
         videoView.show(playback.player, still: strip.preview(for: url)?.image)
         videoView.isHidden = false
         updateControls()
         loader.preload(Self.stills(near.dropFirst()))
+    }
+
+    /// The video's size and length in the caption. A video under a second long is 0:01, not 0:00.
+    private func describeVideo(_ url: URL, size: NSSize, seconds: Double) {
+        var details = size.width > 0 && size.height > 0 ? ["\(Int(size.width)) × \(Int(size.height))"] : []
+        if seconds.isFinite, seconds > 0 { details.append(VideoBar.clock(max(1, seconds))) }
+        shownSize = details.isEmpty ? nil : details.joined(separator: "   ·   ")
+        strip.setCaption(caption(url))
     }
 
     /// Stops the video showing, if there is one, and lets go of its file.
@@ -675,10 +716,12 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         switch key {
         case NSRightArrowFunctionKey, NSDownArrowFunctionKey, NSPageDownFunctionKey: go(by: 1)
         case NSLeftArrowFunctionKey, NSUpArrowFunctionKey, NSPageUpFunctionKey: go(by: -1)
-        case NSHomeFunctionKey: show(at: 0)
-        case NSEndFunctionKey: show(at: photos.count - 1)
+        case NSHomeFunctionKey: go(by: -index)  // not shown again if it's the one showing: a video would start over
+        case NSEndFunctionKey: go(by: photos.count - 1 - index)
         case 0x20:  // space: plays or pauses a video; otherwise the next photo, or with Shift the one before
-            if video != nil, !event.modifierFlags.contains(.shift) { playOrPause() } else {
+            if video != nil, !event.modifierFlags.contains(.shift) {
+                if !event.isARepeat { playOrPause() }  // held down: once
+            } else {
                 go(by: event.modifierFlags.contains(.shift) ? -1 : 1)
             }
         case 0x1B:  // Esc
@@ -771,10 +814,11 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     static func copy(_ url: URL, to pasteboard: NSPasteboard) {
         let item = NSPasteboardItem()
         item.setString(url.absoluteString, forType: .fileURL)
-        let values = try? url.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey])
+        let file = url.resolvingSymlinksInPath()  // a link's own size and kind say nothing of its file's
+        let values = try? file.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey])
         if let type = values?.contentType, !type.conforms(to: .rawImage), !type.conforms(to: .movie),
-           !PhotoList.isVideo(url), (values?.fileSize ?? .max) <= 64 << 20,
-           let data = try? Data(contentsOf: url) {
+           !PhotoList.isVideo(url), !PhotoList.isVideo(file), (values?.fileSize ?? .max) <= 64 << 20,
+           let data = try? Data(contentsOf: file) {
             item.setData(data, forType: NSPasteboard.PasteboardType(type.identifier))
         }
         pasteboard.clearContents()
@@ -813,26 +857,44 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         trash(url)
     }
 
-    /// Moves a photo to the Trash and takes it out of the list. Edit › Undo puts it back.
+    /// Moves a photo to the Trash and takes it out of the list. Edit › Undo puts it back. A Live Photo's
+    /// clip, which isn't listed, goes with it, so it doesn't turn up on its own as a video; if it can't go,
+    /// Riffle says so.
     private func trash(_ url: URL) {
+        let clip = PhotoList.liveClip(of: url).flatMap { clip in
+            // not one that's listed, as it was opened on its own: that one stays
+            photos.contains { $0.lastPathComponent.lowercased() == clip.lastPathComponent.lowercased() && PhotoList.same($0, clip) }
+                ? nil : clip
+        }
         var trashed: NSURL?
         do {
             try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
         } catch {
             return complain("Riffle couldn't move “\(url.lastPathComponent)” to the Trash.", error)
         }
+        var trashedClip: NSURL?
+        if let clip {
+            do {
+                try FileManager.default.trashItem(at: clip, resultingItemURL: &trashedClip)
+            } catch {
+                // the photo has gone, but its video stays, and now shows on its own
+                complain("Riffle couldn't move “\(clip.lastPathComponent)”, the video of the Live Photo, to the Trash.", error)
+            }
+        }
         remove(url)
         guard let trashed = trashed as URL? else { return }
         let folder = shownFolder
+        // the clip in the Trash, and its name
+        let clipBack = (trashedClip as URL?).flatMap { from in clip.map { (from, $0.lastPathComponent) } }
         window?.undoManager?.registerUndo(withTarget: self) { controller in
-            controller.putBack(trashed, as: url, from: folder)
+            controller.putBack(trashed, as: url, from: folder, clip: clipBack)
         }
         window?.undoManager?.setActionName("Move to Trash")
     }
 
     /// Puts a photo back where it was taken from: in `folder`, the folder the photos came from then, even
-    /// if that has been renamed or moved since.
-    private func putBack(_ trashed: URL, as original: URL, from folder: URL?) {
+    /// if that has been renamed or moved since. A Live Photo's `clip`, from the Trash, goes back beside it.
+    private func putBack(_ trashed: URL, as original: URL, from folder: URL?, clip: (trashed: URL, name: String)? = nil) {
         var destination = original
         if let folder, let now = shownFolder, now.path != folder.path,
            original.deletingLastPathComponent().path == folder.path {
@@ -841,7 +903,26 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         do {
             try FileManager.default.moveItem(at: trashed, to: destination)
         } catch {
-            return complain("Riffle couldn't put “\(original.lastPathComponent)” back.", error)
+            // Put back some other way meanwhile, as by Finder's Put Back: its video goes back beside it, if
+            // what's there now is that photo. Otherwise the video stays in the Trash, and the message says so.
+            if let clip, !FileManager.default.fileExists(atPath: trashed.path),
+               FileManager.default.fileExists(atPath: destination.path), PhotoList.madeTogether(destination, clip.trashed) {
+                try? FileManager.default.moveItem(at: clip.trashed,
+                                                  to: destination.deletingLastPathComponent().appendingPathComponent(clip.name))
+            }
+            let video = clip.flatMap { FileManager.default.fileExists(atPath: $0.trashed.path) ? " or its video, “\($0.name)”," : nil } ?? ""
+            return complain("Riffle couldn't put “\(original.lastPathComponent)”\(video) back.", error)
+        }
+        if let clip {
+            let home = destination.deletingLastPathComponent().appendingPathComponent(clip.name)
+            do {
+                try FileManager.default.moveItem(at: clip.trashed, to: home)
+            } catch where !FileManager.default.fileExists(atPath: clip.trashed.path)
+                            && FileManager.default.fileExists(atPath: home.path) {
+                // put back some other way meanwhile, as by Finder's Put Back
+            } catch {
+                complain("Riffle couldn't put “\(clip.name)”, the video of the Live Photo, back.", error)
+            }
         }
         photos = PhotoList.sorted(photos + [destination], by: sortOrder)
         strip.setPhotos(photos, keepingPlace: true)

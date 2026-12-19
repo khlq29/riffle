@@ -50,8 +50,10 @@ enum PhotoList {
     ]
 
     /// The photo or video at `url`, or nil if it isn't one. A Finder alias gives the one it points to; a symbolic
-    /// link stays as it is, since macOS follows it when reading. `listing` a folder, an alias to a photo
-    /// in the Trash is left out: it follows the photo there when it's put in the Trash.
+    /// link stays as it is, since macOS follows it when reading, unless its name says photo and its file is a
+    /// video, or the other way round: it would be shown as what its name says, so it isn't one. `listing` a
+    /// folder, an alias to a photo in the Trash is left out: it follows the photo there when it's put in the
+    /// Trash.
     static func photo(at url: URL, listing: Bool = false) -> URL? {
         guard let link = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey]) else { return nil }
         var file = url
@@ -63,6 +65,7 @@ enum PhotoList {
             file = target
         }
         let real = link.isSymbolicLink == true ? file.resolvingSymlinksInPath() : file
+        guard isVideo(real) == isVideo(file) else { return nil }
         guard let values = try? real.resourceValues(forKeys: [.contentTypeKey, .isRegularFileKey]),
               values.isRegularFile == true else { return nil }
         if isVideo(real) { return file }
@@ -87,15 +90,72 @@ enum PhotoList {
         // Each photo once, though an alias to it is there as well. The folder's own files and the photos
         // its aliases point to all come with whole paths, links followed, so the same photo has the same path.
         var seen = Set<String>()
-        var photos = items.compactMap { photo(at: $0, listing: true) }.filter { seen.insert($0.path).inserted }
-        // A Live Photo saved from an iPhone is a photo and a short QuickTime video with the same name: it
-        // shows once, as the photo.
-        let stills = Set(photos.filter { !isVideo($0) }.map(baseName))
-        photos.removeAll { $0.pathExtension.lowercased() == "mov" && stills.contains(baseName($0)) }
-        return sorted(photos, by: order)
+        let photos = items.compactMap { photo(at: $0, listing: true) }.filter { seen.insert($0.path).inserted }
+        return sorted(leavingOutLiveClips(photos), by: order)
     }
 
-    private static func baseName(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent.lowercased() }
+    /// A Live Photo saved from an iPhone is a photo and a short QuickTime video with the same name in the
+    /// same folder: it shows once, as the photo. A video beside an alias to a photo of its name elsewhere
+    /// still shows.
+    static func leavingOutLiveClips(_ urls: [URL]) -> [URL] {
+        let stills = Set(urls.filter { !isVideo($0) }.map(stem))
+        return urls.filter { !($0.pathExtension.lowercased() == "mov" && stills.contains(stem($0))) }
+    }
+
+    /// The file's whole path without its extension, however its letters are cased.
+    private static func stem(_ url: URL) -> String { url.deletingPathExtension().path.lowercased() }
+
+    /// The clip of the Live Photo whose photo is at `still`: the QuickTime video of the same name beside it,
+    /// made with it, which isn't listed. Nil if there's none, if it can't be told that the two were made
+    /// together, or if another photo of that name keeps the clip out of the list.
+    static func liveClip(of still: URL) -> URL? {
+        // most photos aren't Live Photos: they say so before the folder is looked through
+        guard !isVideo(still), let made = liveIdentifier(ofPhoto: still),
+              let items = try? FileManager.default.contentsOfDirectory(
+                at: still.deletingLastPathComponent(), includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        else { return nil }
+        let others = items.filter { stem($0) == stem(still) && $0.lastPathComponent != still.lastPathComponent }
+        guard let clip = others.first(where: { $0.pathExtension.lowercased() == "mov" }),
+              !others.contains(where: { !isVideo($0) && isPhoto($0) }),
+              liveIdentifier(ofClip: clip) == made else { return nil }
+        return clip
+    }
+
+    /// Whether the photo at `still` and the clip at `clip` were made together, as a Live Photo's are.
+    static func madeTogether(_ still: URL, _ clip: URL) -> Bool {
+        guard let made = liveIdentifier(ofPhoto: still) else { return false }
+        return liveIdentifier(ofClip: clip) == made
+    }
+
+    /// What a Live Photo's photo and clip were both marked with when they were made, as the photo says it:
+    /// in Apple's maker note.
+    private static func liveIdentifier(ofPhoto url: URL) -> String? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let apple = properties[kCGImagePropertyMakerAppleDictionary] as? [String: Any],
+              let made = apple["17"] as? String, !made.isEmpty else { return nil }
+        return made
+    }
+
+    /// The same, as the clip says it: in its QuickTime metadata. Nil if it doesn't, or if reading that takes
+    /// more than a second.
+    private static func liveIdentifier(ofClip url: URL) -> String? {
+        let found = Found()
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            if let items = try? await AVURLAsset(url: url).loadMetadata(for: .quickTimeMetadata),
+               let item = AVMetadataItem.metadataItems(from: items, filteredByIdentifier: .quickTimeMetadataContentIdentifier).first {
+                found.value = try? await item.load(.stringValue)
+            }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 1) == .success, let made = found.value, !made.isEmpty else { return nil }
+        return made
+    }
+
+    private final class Found: @unchecked Sendable {
+        var value: String?  // set before the semaphore is signalled, read after it's waited on
+    }
 
     /// Whether `url` is in the Trash: the user's own, or the one on another disk.
     static func inTrash(_ url: URL) -> Bool {
