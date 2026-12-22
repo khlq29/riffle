@@ -97,7 +97,7 @@ So that a damaged or booby-trapped file can't use up your Mac's memory, very big
 
 ## Build it yourself
 
-You need Apple's Command Line Tools (`xcode-select --install`). You don't need Xcode itself.
+You need Apple's Command Line Tools, version 26 or newer. On macOS 26.2 or later, `xcode-select --install` gets them; for macOS 15, see [CONTRIBUTING.md](CONTRIBUTING.md#change-the-code). You don't need Xcode itself.
 
 ```sh
 git clone https://github.com/khlq29/riffle.git
