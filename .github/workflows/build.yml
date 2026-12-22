@@ -1,0 +1,88 @@
+# Builds Riffle for every change, then opens it on the older versions of macOS that GitHub has.
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scripts:
+    name: Check the scripts
+    # A pull request from a branch of this repository was already checked when the branch was pushed.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck build.sh install.sh tools/*.sh
+
+  build:
+    name: Build
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-26-intel  # an Intel Mac, but it builds Riffle for Apple silicon too
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./build.sh
+      - name: Check the signature, and that it's built for both kinds of Mac
+        run: |
+          codesign --verify --strict --verbose build/Riffle.app
+          lipo build/Riffle.app/Contents/MacOS/Riffle -verify_arch arm64
+          lipo build/Riffle.app/Contents/MacOS/Riffle -verify_arch x86_64
+      - name: Pack it for the other machines
+        run: ditto -c -k --keepParent build/Riffle.app Riffle.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Riffle
+          path: Riffle.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  open:
+    name: Open it
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        # Only Intel Macs: GitHub is short of ones with Apple silicon, and cancels a job that has waited 15
+        # minutes for one. https://github.com/actions/runner-images/issues/15291
+        mac: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Riffle
+      - run: ditto -x -k Riffle.zip build
+      # On GitHub's Intel Macs with macOS 26, the service that gives apps their icons keeps crashing, and an
+      # app that asks for one waits: https://github.com/actions/runner-images/issues/14751
+      # With the service off, macOS hands out plain icons at once.
+      - name: Turn off the icon service that crashes
+        if: matrix.mac == 'macos-26-intel'
+        run: |
+          launchctl bootout "gui/$UID/com.apple.iconservices.iconservicesagent" || true
+          launchctl disable "gui/$UID/com.apple.iconservices.iconservicesagent"
+      - run: tools/check-opens.sh build/Riffle.app build/screens
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        continue-on-error: true  # the pictures are a help: losing them doesn't mean Riffle failed
+        with:
+          name: Screens from ${{ matrix.mac }}
+          path: build/screens
+          if-no-files-found: ignore
+          retention-days: 14
