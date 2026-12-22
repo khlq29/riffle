@@ -1,0 +1,54 @@
+name: Something's wrong
+description: Riffle quit, looked wrong, or didn't do what you expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public, so please don't attach a photo or screenshot you wouldn't want everyone to see. Report a security problem [privately](https://github.com/khlq29/riffle/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can someone else make it happen?
+      placeholder: |
+        1. Open a photo from a folder of about 200
+        2. Press → until ...
+    validations:
+      required: true
+  - type: input
+    id: riffle
+    attributes:
+      label: Riffle version
+      description: Choose Riffle > About Riffle, or select Riffle in Finder and press ⌘I.
+      placeholder: 1.1.2
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      description: Choose Apple menu > About This Mac.
+      placeholder: "26.5"
+    validations:
+      required: true
+  - type: dropdown
+    id: mac
+    attributes:
+      label: Kind of Mac
+      description: In About This Mac, a chip whose name starts with Apple is Apple silicon.
+      options:
+        - Apple silicon
+        - Intel
+    validations:
+      required: true
+  - type: input
+    id: file
+    attributes:
+      label: Kind of file, if it only happens with some
+      placeholder: HEIC from an iPhone, 48 megapixels
