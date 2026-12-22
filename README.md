@@ -38,7 +38,7 @@ The first time you open a downloaded copy, macOS says it can't verify Riffle, be
 
 The Terminal command above avoids this step.
 
-Riffle needs macOS 13 or later and runs natively on Apple silicon and Intel Macs. It has been tested on macOS 27. Earlier versions back to macOS 13 should work but haven't been tried yet.
+Riffle needs macOS 13 or later and runs natively on Apple silicon and Intel Macs. It has been tested on macOS 27, and every change is checked on Intel Macs with macOS 15 and 26: that Riffle opens a photo, full screen and in a window. macOS 13 and 14 should work too but haven't been tried.
 
 ## Make Riffle open your photos
 
